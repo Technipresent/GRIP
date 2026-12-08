@@ -1,9 +1,11 @@
 """GRIP HTTP service. Run: uvicorn grip.app:build_app --factory --host 0.0.0.0 --port $PORT"""
+import asyncio
 import hmac
 import os
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
 
 from grip.checkers.http_checker import HttpChecker
 from grip.contracts import CONTRACT_VERSION, GroundRequest, GroundResponse
@@ -12,6 +14,9 @@ from grip.meaning import Thresholds
 from grip.providers.brave import BraveProvider
 from grip.providers.exa import ExaProvider
 from grip.reader import DirectReader
+
+
+HEARTBEAT_S = 20.0
 
 
 def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
@@ -28,7 +33,21 @@ def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
     @app.post("/v1/ground", response_model=GroundResponse)
     async def ground(request: GroundRequest, x_grip_key: str | None = Header(default=None)):
         authorise(x_grip_key)
-        return await engine.ground(request)
+        # 2026-12-08 (TechniRx run 10): Railway closes an HTTP request after 5 minutes with no bytes sent.
+        # Thorough grounding can take longer, so a space (valid leading JSON whitespace) is sent every
+        # HEARTBEAT_S seconds until the result is ready. Railway's ceiling is then 15 minutes.
+        async def body():
+            task = asyncio.ensure_future(engine.ground(request))
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=HEARTBEAT_S)
+                if done:
+                    break
+                yield b" "
+            try:
+                yield task.result().model_dump_json().encode("utf-8")
+            except Exception as exc:  # noqa: BLE001 -- the caller sees a contract mismatch, never a partial result
+                yield ('{"error": "%s"}' % type(exc).__name__).encode("utf-8")
+        return StreamingResponse(body(), media_type="application/json")
 
     return app
 

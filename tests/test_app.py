@@ -38,3 +38,21 @@ def test_build_app_refuses_without_strong_key(monkeypatch):
     monkeypatch.setenv("GRIP_API_KEY", "short")
     with pytest.raises(RuntimeError):
         build_app()
+
+
+def test_ground_sends_heartbeats_then_valid_json(monkeypatch):
+    """2026-12-08: Railway closes silent requests after 5 minutes; leading spaces keep it open, JSON still parses."""
+    import asyncio
+    import json as _json
+    import grip.app as ga
+    monkeypatch.setattr(ga, "HEARTBEAT_S", 0.01)
+    eng = make_engine()
+    real = eng.ground
+
+    async def slow(req):
+        await asyncio.sleep(0.05)
+        return await real(req)
+    eng.ground = slow
+    r = TestClient(create_app(eng)).post("/v1/ground", json=BODY)
+    assert r.status_code == 200 and r.text.startswith(" ")
+    assert _json.loads(r.text)["contract_version"] == "2.0"
