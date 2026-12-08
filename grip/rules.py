@@ -136,11 +136,32 @@ def _name_phrases(text: str) -> list[tuple[str, ...]]:
     return phrases
 
 
+def _short_forms(subject: str) -> set[str]:
+    """Abbreviated forms of a multi-word subject: initials ('urinary tract infection' -> 'uti') and first-letter
+    plus head ('monoclonal protein' -> 'm-protein', 'm protein')."""
+    words = [w.lower() for w in _WORD.findall(subject or "") if w.lower() not in _STOP]
+    if len(words) < 2:
+        return set()
+    initials = "".join(w[0] for w in words)
+    head = words[-1].rstrip("s")
+    return {initials, f"{words[0][0]}-{head}", f"{words[0][0]} {head}"}
+
+
+def _has_short_form(claim: Claim, low: str) -> bool:
+    # 2026-12-08 (TechniRx run 8): sources write "UTIs" and "M-protein"; strong support was discarded as off-subject.
+    for f in _short_forms(claim.subject):
+        if re.search(rf"(?<![a-z]){re.escape(f)}s?(?![a-z])", low):
+            return True
+    return False
+
+
 def anchored(claim: Claim, quote: str) -> bool:
     """The quote is about the claim's subject: every name phrase in the claim is present in the quote (its head
     word, the last word, is enough — 'Everest' satisfies 'Mount Everest'); with no names, at least half the
-    subject's content words appear."""
+    subject's content words appear. A standard short form of the subject also counts."""
     low = quote.lower()
+    if _has_short_form(claim, low):
+        return True
     phrases = _name_phrases(claim.text)
     if phrases:
         return all(p[-1] in low for p in phrases)
@@ -208,7 +229,9 @@ def copular_match(claim: Claim, quote: str) -> bool:
     # 2026-12-08 (TechniRx run 6): any content word of the predicate, not only its first word, within ten
     # words keeps the X-then-is-then-Y order check without demanding the claim's exact wording.
     words = "|".join(re.escape(w) for w in pred if len(w) > 3) or re.escape(pred[0])
-    pat = (rf"\b{re.escape(subj[-1])}\b(?:\W+\w+){{0,3}}?\W+(is|are|was|were)\b(?:\W+\w+){{0,10}}?\W+"
+    subj_alt = "|".join([re.escape(subj[-1].rstrip("s")) + "s?"] +
+                        [re.escape(f) + "s?" for f in _short_forms(claim.subject)])
+    pat = (rf"(?<![a-z])(?:{subj_alt})(?![a-z])(?:\W+\w+){{0,3}}?\W+(is|are|was|were)\b(?:\W+\w+){{0,10}}?\W+"
            rf"(?:{words})\b")
     return re.search(pat, quote, re.I) is not None
 

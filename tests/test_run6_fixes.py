@@ -70,3 +70,18 @@ def test_copular_accepts_any_predicate_word():
     c = Claim(id="c", text="Free kappa and lambda light chains are markers for monoclonal gammopathies.", subject="free light chains")
     assert copular_match(c, "Serum free light chains are sensitive indicators of monoclonal gammopathies.")
     assert not copular_match(c, "Monoclonal gammopathies are diseases of plasma cells.")
+
+
+def test_short_forms_anchor_the_subject():
+    from grip.rules import anchored
+    uti = Claim(id="u", text="Urinary tract infection can present with nocturia.", subject="urinary tract infection")
+    assert anchored(uti, "UTIs often cause frequent urination at night.")
+    mp = Claim(id="m", text="Monoclonal proteins are a hallmark of multiple myeloma.", subject="monoclonal proteins")
+    assert anchored(mp, "An M-protein is found in most patients with multiple myeloma.")
+    assert not anchored(uti, "Kidney stones cause pain.")
+    assert not anchored(uti, "The utility of imaging is limited.")
+
+
+def test_copular_accepts_short_form_subject():
+    mp = Claim(id="m", text="Monoclonal proteins are a hallmark of multiple myeloma.", subject="monoclonal proteins")
+    assert copular_match(mp, "An M-protein is the hallmark of multiple myeloma.")
