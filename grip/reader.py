@@ -1,4 +1,5 @@
 """Page reading: fetch a page and reduce it to plain sentences."""
+import asyncio
 import re
 from html.parser import HTMLParser
 
@@ -45,13 +46,32 @@ def split_sentences(text: str) -> list[str]:
     return [s.strip() for block in text.split("\n") for s in _SPLIT.split(block) if s.strip()]
 
 
+READ_IN_FLIGHT = 48     # pages fetched at once; the rest wait their turn (never fail for waiting)
+READ_RETRIES = 1
+
+
 class DirectReader:
     def __init__(self, client: httpx.AsyncClient):
         self.client = client
+        self._gate = asyncio.Semaphore(READ_IN_FLIGHT)
+
+    async def _get(self, url: str):
+        last = None
+        for _ in range(READ_RETRIES + 1):
+            try:
+                async with self._gate:
+                    r = await self.client.get(url, timeout=httpx.Timeout(30.0, pool=None), follow_redirects=True,
+                                              headers={"User-Agent": "GRIP-Grounding/2.0"})
+                if r.status_code in (429, 502, 503, 504):
+                    last = httpx.HTTPStatusError(str(r.status_code), request=r.request, response=r)
+                    continue
+                return r
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last = exc
+        raise last
 
     async def read(self, url: str) -> str:
-        r = await self.client.get(url, timeout=20, follow_redirects=True,
-                                  headers={"User-Agent": "GRIP-Grounding/2.0"})
+        r = await self._get(url)
         r.raise_for_status()
         if "pdf" in (r.headers.get("content-type") or "").lower() or r.content[:5] == b"%PDF-":
             return pdf_to_text(r.content)

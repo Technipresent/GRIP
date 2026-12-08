@@ -34,11 +34,18 @@ def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
 
 
 def build_engine_from_env() -> Engine:
-    client = httpx.AsyncClient()
-    providers = {"brave": BraveProvider(os.environ.get("BRAVE_API_KEY", ""), client),
-                 "exa": ExaProvider(os.environ.get("EXA_API_KEY", ""), client)}
-    checkers = [HttpChecker("hhem", os.environ["HHEM_URL"], client),
-                HttpChecker("minicheck", os.environ["MINICHECK_URL"], client)]
+    # 2026-12-08 (TechniRx run 10): one shared connection pool (100 connections) served searches, page reads and
+    # checkers. Exhaustive reading queued hundreds of page fetches, searches timed out waiting for a connection
+    # ("provider-outage") and pages failed ("no-usable-evidence"). Each role now has its own pool, and a request
+    # waits for a free connection instead of failing.
+    def pool(n):
+        return httpx.AsyncClient(limits=httpx.Limits(max_connections=n, max_keepalive_connections=n),
+                                 timeout=httpx.Timeout(30.0, pool=None))
+    providers = {"brave": BraveProvider(os.environ.get("BRAVE_API_KEY", ""), pool(40)),
+                 "exa": ExaProvider(os.environ.get("EXA_API_KEY", ""), pool(20))}
+    checkers = [HttpChecker("hhem", os.environ["HHEM_URL"], pool(8)),
+                HttpChecker("minicheck", os.environ["MINICHECK_URL"], pool(8))]
+    client = pool(int(os.environ.get("GRIP_READ_CONNECTIONS") or 64))
     thresholds = Thresholds(float(os.environ.get("SUPPORT_THRESHOLD", "0.8")),
                             float(os.environ.get("CONTRADICT_THRESHOLD", "0.2")))
     return Engine(providers, DirectReader(client), checkers, thresholds)

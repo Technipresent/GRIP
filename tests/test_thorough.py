@@ -40,3 +40,28 @@ def test_pdf_text_is_read():
     buf = io.BytesIO()
     w.write(buf)
     assert pdf_to_text(buf.getvalue()) == ""      # readable, no exception; real PDFs yield their text
+
+
+async def test_exa_waits_out_rate_limit():
+    from grip.providers.exa import ExaProvider
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return httpx.Response(429) if len(calls) < 2 else httpx.Response(200, json={"results": [{"url": "https://b.org/y"}]})
+
+    async def sleep(s):
+        pass
+    hits = await ExaProvider("k", httpx.AsyncClient(transport=httpx.MockTransport(handler)), sleep=sleep).search("q")
+    assert [h.url for h in hits] == ["https://b.org/y"] and len(calls) == 2
+
+
+async def test_reader_waits_and_retries_once():
+    from grip.reader import DirectReader
+    calls = []
+
+    def handler(req):
+        calls.append(1)
+        return httpx.Response(503) if len(calls) < 2 else httpx.Response(200, text="<p>Aspirin reduces fever.</p>")
+    text = await DirectReader(httpx.AsyncClient(transport=httpx.MockTransport(handler))).read("https://a.org/x")
+    assert "Aspirin reduces fever" in text

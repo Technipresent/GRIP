@@ -34,7 +34,7 @@ class BraveProvider:
                 async with self._gate:
                     r = await self.client.get(URL, params={"q": query, "count": limit},
                                               headers={"X-Subscription-Token": self.api_key,
-                                                       "Accept": "application/json"}, timeout=15)
+                                                       "Accept": "application/json"}, timeout=httpx.Timeout(30.0, pool=None))
                 if r.status_code != 429 or attempt == RETRIES_429:
                     break
                 try:
