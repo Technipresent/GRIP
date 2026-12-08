@@ -2,7 +2,7 @@
 import asyncio
 
 from grip.contracts import CheckerScore, Claim, ClaimResult, GroundRequest, GroundResponse, Quote
-from grip.meaning import Thresholds, check_pairs
+from grip.meaning import PairResult, PairVerdict, Thresholds, check_pairs
 from grip.planner import plan
 from grip.rules import decide
 from grip.search import gather
@@ -18,6 +18,7 @@ class Engine:
         outcome = await gather(claim, plan(claim), self.providers, self.reader)
         pairs = await check_pairs(claim.text, [ev.passage for ev in outcome.evidence],
                                   self.checkers, self.thresholds)
+        pairs = await self._confirm_denials(claim, [ev.passage for ev in outcome.evidence], pairs)
         judged = list(zip(outcome.evidence, pairs))
         d = decide(claim, outcome, judged)
         return ClaimResult(
@@ -26,6 +27,25 @@ class Engine:
             checker_scores=[CheckerScore(checker=s.checker, score=s.value, url=ev.url)
                             for ev, r in judged for s in r.scores],
         )
+
+    async def _confirm_denials(self, claim: Claim, passages: list[str], pairs: list) -> list:
+        """2026-12-08 (TechniRx run 6): both checkers score SUPPORT; a low score only means "not supported".
+        A passage counts as contradicting only when both checkers find it supports the claim's negation."""
+        idx = [i for i, r in enumerate(pairs) if r.verdict is PairVerdict.CONTRADICTS]
+        if not idx:
+            return pairs
+        text = claim.text.strip()
+        negated = "It is not true that " + text[:1].lower() + text[1:]
+        try:
+            neg = await check_pairs(negated, [passages[i] for i in idx], self.checkers, self.thresholds)
+        except Exception:  # noqa: BLE001 -- unconfirmed denial is uncertain, never contradicted
+            neg = []
+        out = list(pairs)
+        for k, i in enumerate(idx):
+            confirmed = k < len(neg) and neg[k].verdict is PairVerdict.SUPPORTS
+            if not confirmed:
+                out[i] = PairResult(PairVerdict.UNCERTAIN, pairs[i].scores, pairs[i].errors)
+        return out
 
     async def ground(self, request: GroundRequest) -> GroundResponse:
         results = await asyncio.gather(*(self.ground_claim(c) for c in request.claims))

@@ -205,8 +205,11 @@ def copular_match(claim: Claim, quote: str) -> bool:
         return True
     if extract_quantities(m.group(3)):              # numeric predicate: exact-fact rules check the value
         return re.search(rf"\b{re.escape(subj[-1])}\b(?:\W+\w+){{0,3}}?\W+(is|are|was|were)\b", quote, re.I) is not None
-    pat = (rf"\b{re.escape(subj[-1])}\b(?:\W+\w+){{0,3}}?\W+(is|are|was|were)\b(?:\W+\w+){{0,6}}?\W+"
-           rf"{re.escape(pred[0])}\b")
+    # 2026-12-08 (TechniRx run 6): any content word of the predicate, not only its first word, within ten
+    # words keeps the X-then-is-then-Y order check without demanding the claim's exact wording.
+    words = "|".join(re.escape(w) for w in pred if len(w) > 3) or re.escape(pred[0])
+    pat = (rf"\b{re.escape(subj[-1])}\b(?:\W+\w+){{0,3}}?\W+(is|are|was|were)\b(?:\W+\w+){{0,10}}?\W+"
+           rf"(?:{words})\b")
     return re.search(pat, quote, re.I) is not None
 
 
@@ -230,6 +233,24 @@ _NEGATION = re.compile(r"\b(not|no|never|cannot|can't|isn't|aren't|doesn't|don't
 
 def contradiction_allowed(claim: Claim, quote: str) -> bool:
     return anchored(claim, quote) and bool(_NEGATION.search(quote)) and not framed_as_report(quote)
+
+
+# 2026-12-08 (TechniRx run 6): HHEM marks down long, dense passages. When one owner supports a claim outright,
+# a second independent owner corroborates if one checker is near certain (0.9) and the other clearly leans to
+# support (0.5), on a quote about the subject that asserts rather than reports. It never supports on its own.
+NEAR_HIGH, NEAR_LOW = 0.9, 0.5
+
+
+def _near_support(claim: Claim, judged, owners: set) -> list:
+    out = []
+    for ev, r in judged:
+        vals = [s.value for s in r.scores]
+        if r.errors or not vals or any(v is None for v in vals) or base_domain(ev.domain) in owners:
+            continue
+        if max(vals) >= NEAR_HIGH and min(vals) >= NEAR_LOW and support_allowed(claim, ev.quote):
+            out.append(ev)
+            owners = owners | {base_domain(ev.domain)}
+    return out
 
 
 def _exact_votes(claim, claim_quantities, judged):
@@ -316,7 +337,11 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
             return Decision(Verdict.DISPUTED, "single-owner-contradict", tuple(against), 0.0)
     if verdict is Verdict.SUPPORTED:
         if not corroborated(support, claim.source_set):
-            return Decision(Verdict.DISPUTED, "single-owner-support", tuple(support), 0.0)
+            extra = _near_support(claim, judged, {base_domain(e.domain) for e in support})
+            if not extra:
+                return Decision(Verdict.DISPUTED, "single-owner-support", tuple(support), 0.0)
+            support = support + extra
+            quotes = support
         scope = _scope_words(claim.text)
         if scope and not any(scope & _scope_words(e.quote) for e in support):
             return Decision(Verdict.DISPUTED, "scope-not-confirmed", tuple(support), 0.0)
