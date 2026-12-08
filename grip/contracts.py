@@ -20,6 +20,7 @@ class Claim(BaseModel):
     subject: str = Field(min_length=1, max_length=300)
     context: str = Field(default="", max_length=8000)
     stakes: Literal["normal", "high"] = "normal"
+    source_set: dict[str, list[str]] | None = None      # v2.1 additive: tier1, tier2, not_admissible, preprint hosts
 
 
 class GroundRequest(BaseModel):

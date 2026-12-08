@@ -88,8 +88,18 @@ def _same(c: Quantity, q: Quantity) -> bool:
     return abs(q.value - c.value) <= 0.5 * max(c.step, q.step) + 1e-9
 
 
-def authority_weight(domain: str) -> int:
+def _in(domain: str, hosts) -> bool:
+    return any(domain == h or domain.endswith("." + h) for h in (hosts or ()))
+
+
+def authority_weight(domain: str, source_set: dict | None = None) -> int:
     domain = domain.lower()
+    if source_set:                                       # v2.1 G2: the ratified set decides
+        if _in(domain, source_set.get("tier1")):
+            return 3
+        if _in(domain, source_set.get("tier2")):
+            return 2
+        return 1
     for weight, suffixes in AUTHORITY.items():
         for s in suffixes:
             if domain == s or domain.endswith("." + s):
@@ -145,10 +155,10 @@ def base_domain(domain: str) -> str:
     return ".".join(labels[-2:])
 
 
-def corroborated(support) -> bool:
+def corroborated(support, source_set: dict | None = None) -> bool:
     """Independent-owner corroboration: two different owners agree, or one top-tier authority."""
     owners = {base_domain(e.domain) for e in support}
-    return len(owners) >= 2 or any(authority_weight(e.domain) >= 3 for e in support)
+    return len(owners) >= 2 or any(authority_weight(e.domain, source_set) >= 3 for e in support)
 
 
 # --- Session-288 round 2: failure classes found in the known-answer run -----------------------------------
@@ -160,6 +170,9 @@ _QUESTIONISH = re.compile(r"_{3,}|\?\s*$|^\s*(is|are|was|were|does|do|did|can|co
 _OPINION = re.compile(
     r"\b(elegant|sophisticated|masterpiece|overpriced|overrated|underrated|belongs?|beautiful|delicious|"
     r"amazing|terrible|awful|stunning|boring|excellent|wonderful|disappointing|tasty|ugly|should|ought)\b", re.I)
+_OPINION_NOT_GUIDELINE = re.compile(
+    r"\b(elegant|sophisticated|masterpiece|overpriced|overrated|underrated|belongs?|beautiful|delicious|"
+    r"amazing|terrible|awful|stunning|boring|excellent|wonderful|disappointing|tasty|ugly)\b", re.I)
 _DEMONSTRATIVE = re.compile(r"^\s*(this|that|these|those)\b", re.I)
 _COPULA = re.compile(r"^\s*(?:the\s+)?(.+?)\s+(is|are|was|were)\s+(?:a|an|the)?\s*(.+?)[.\s]*$", re.I)
 
@@ -168,7 +181,10 @@ def not_checkable(claim: Claim) -> str | None:
     """Opinions and unresolved references can never be Supported by search."""
     if _DEMONSTRATIVE.search(claim.text) and not _name_phrases(claim.text):
         return "unresolved-reference"
-    if _OPINION.search(claim.text) and not extract_quantities(claim.text):
+    opinion = _OPINION.search(claim.text)
+    if opinion and claim.source_set:                     # v2.1 G5: guideline wording is checkable
+        opinion = _OPINION_NOT_GUIDELINE.search(claim.text)
+    if opinion and not extract_quantities(claim.text):
         return "opinion-not-checkable"
     return None
 
@@ -264,8 +280,8 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
 
     support = [ev for ev, v in votes if v is PairVerdict.SUPPORTS]
     against = [ev for ev, v in votes if v is PairVerdict.CONTRADICTS]
-    s = sum(authority_weight(e.domain) for e in support)
-    c = sum(authority_weight(e.domain) for e in against)
+    s = sum(authority_weight(e.domain, claim.source_set) for e in support)
+    c = sum(authority_weight(e.domain, claim.source_set) for e in against)
     total = s + c
 
     if s and not c:
@@ -280,7 +296,7 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
         return Decision(Verdict.DISPUTED, "too-close", tuple(support + against), 0.0)
 
     if verdict is Verdict.SUPPORTED:
-        if not corroborated(support):
+        if not corroborated(support, claim.source_set):
             return Decision(Verdict.DISPUTED, "single-owner-support", tuple(support), 0.0)
         scope = _scope_words(claim.text)
         if scope and not any(scope & _scope_words(e.quote) for e in support):
