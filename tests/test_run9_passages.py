@@ -27,3 +27,14 @@ async def test_checkers_pick_the_stating_window():
     r = await Engine(providers, reader, checkers, Thresholds(0.8, 0.2)).ground_claim(CL)
     assert r.verdict is Verdict.SUPPORTED
     assert all("excessive thirst" in q.text for q in r.quotes)
+
+
+def test_window_needs_most_of_the_claims_terms():
+    """TechniRx run 11: windows sharing one word swamped the checkers; they cannot state the claim."""
+    c = Claim(id="r", text="Hypercalcemia causes renal impairment through nephrogenic diabetes insipidus.",
+              subject="hypercalcemia", source_set=SS)
+    page = ("Hypercalcemia is common in hospital. Hypercalcemia can cause renal impairment through nephrogenic "
+            "diabetes insipidus. Hypercalcemia treatment uses fluids.")
+    quotes = [q for q, _, _ in page_candidates(c, page)]
+    assert quotes[0].startswith("Hypercalcemia can cause renal impairment")
+    assert all("fluids" not in q for q in quotes)

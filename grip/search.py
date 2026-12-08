@@ -100,34 +100,46 @@ def _expand(words: set[str]) -> set[str]:
     return out
 
 
+# Linking words that every medical sentence uses; they never show that a passage is about this claim.
+_LINK_WORDS = {_stem(w) for w in ("cause", "causes", "caused", "feature", "features", "common", "commonly", "typical",
+                                  "typically", "classic", "associated", "indicate", "indicates", "may", "often",
+                                  "usually", "result", "results", "lead", "leads", "including", "such")}
+
+
 def page_candidates(claim: Claim, page: str) -> list[tuple[str, str, int]]:
     """Every window on the page that could state the claim, for the checkers to judge: each sentence with the one
-    before and after it, kept when the window names the subject (or its plain-word form) and at least one other
-    term of the claim. No cap (Founder, 2026-12-08: thoroughness first, never a one-sentence-per-page limit)."""
+    before and after it. Every page is read and every window looked at; a window goes to the checkers when it names
+    the subject (or its plain-word form) and at least half of the claim's own terms (each term or its plain-word form).
+    2026-12-08 (TechniRx run 11): scoring every window that shared one word sent thousands of passages to the
+    checkers and no claim finished; a window without most of the claim's terms cannot state the claim."""
     st_ = lambda text: {_stem(w) for w in tokens(text)}
     generic = {_stem(w) for w in _GENERIC_SUBJECT} if claim.source_set else set()
     subject = st_(claim.subject) - generic
     page_tokens = st_(page)
     if subject and not all(w in page_tokens or _expand({w}) & page_tokens for w in subject):
         return []
-    wanted = _expand(st_(claim.text) - generic)
     subj_x = _expand(subject)
-    specific = wanted - subj_x
+    terms = [w for w in st_(claim.text) - generic - subject - _LINK_WORDS]
+    need = max(1, (len(terms) + 1) // 2)
     sentences = split_sentences(page)
     out, seen = [], set()
     for i in range(len(sentences)):
         passage = " ".join(sentences[max(0, i - 1): i + 2])
         if passage in seen:
             continue
-        pw = st_(passage)
+        pw, sw = st_(passage), st_(sentences[i])
+        cover = lambda ws: sum(1 for w in terms if w in ws or _expand({w}) & ws)
         if subject and not pw & subj_x:
             continue
-        if specific and not pw & specific:
+        if terms and not cover(sw):
+            continue                                  # the quoted sentence itself must carry a term of the claim
+        hit = cover(pw)
+        if terms and hit < need:
             continue
-        if not subject and len(pw & wanted) < 3:
+        if not subject and hit < 3:
             continue
         seen.add(passage)
-        out.append((sentences[i], passage, len(st_(sentences[i]) & wanted)))
+        out.append((sentences[i], passage, cover(sw) * 100 + hit))
     out.sort(key=lambda t: -t[2])
     return out
 

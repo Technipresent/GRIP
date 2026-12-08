@@ -2,6 +2,8 @@
 import asyncio
 import hmac
 import os
+import time
+import uuid
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException
@@ -49,7 +51,51 @@ def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
                 yield ('{"error": "%s"}' % type(exc).__name__).encode("utf-8")
         return StreamingResponse(body(), media_type="application/json")
 
+    # 2026-12-08 (TechniRx run 11): submit, then poll. A grounding run may take longer than any HTTP request may
+    # stay open (Railway: 15 minutes), so the caller hands over the claims, gets a job id at once, and asks for
+    # the result until it is done. Jobs are kept in memory for JOB_TTL_S after they finish.
+    jobs: dict[str, dict] = {}
+
+    def _sweep() -> None:
+        now = time.monotonic()
+        for k in [k for k, j in jobs.items() if j.get("done_at") and now - j["done_at"] > JOB_TTL_S]:
+            jobs.pop(k, None)
+
+    async def _run(job_id: str, request: GroundRequest) -> None:
+        job = jobs[job_id]
+        try:
+            job["result"] = (await engine.ground(request)).model_dump(mode="json")
+            job["status"] = "done"
+        except Exception as exc:  # noqa: BLE001 -- the caller sees a failed job, never a partial result
+            job["status"], job["error"] = "failed", type(exc).__name__
+        job["done_at"] = time.monotonic()
+
+    @app.post("/v1/ground/jobs", status_code=202)
+    async def submit(request: GroundRequest, x_grip_key: str | None = Header(default=None)):
+        authorise(x_grip_key)
+        _sweep()
+        job_id = uuid.uuid4().hex
+        jobs[job_id] = {"status": "running", "claims": len(request.claims)}
+        jobs[job_id]["task"] = asyncio.ensure_future(_run(job_id, request))
+        return {"contract_version": CONTRACT_VERSION, "job_id": job_id, "status": "running"}
+
+    @app.get("/v1/ground/jobs/{job_id}")
+    async def poll(job_id: str, x_grip_key: str | None = Header(default=None)):
+        authorise(x_grip_key)
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="unknown or expired job")
+        out = {"contract_version": CONTRACT_VERSION, "job_id": job_id, "status": job["status"]}
+        if job["status"] == "done":
+            out["result"] = job["result"]
+        elif job["status"] == "failed":
+            out["error"] = job.get("error")
+        return out
+
     return app
+
+
+JOB_TTL_S = 3600.0
 
 
 def build_engine_from_env() -> Engine:
