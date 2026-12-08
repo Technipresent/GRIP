@@ -40,8 +40,9 @@ def domain_of(url: str) -> str:
     return d[4:] if d.startswith("www.") else d
 
 
-def _excluded(domain: str) -> bool:
-    return any(domain == x or domain.endswith("." + x) for x in EXCLUDED_DOMAINS)
+def _excluded(domain: str, source_set: dict | None = None) -> bool:
+    hosts = EXCLUDED_DOMAINS + tuple((source_set or {}).get("not_admissible") or ())   # v2.1 G3
+    return any(domain == x or domain.endswith("." + x) for x in hosts)
 
 
 def tokens(text: str) -> set[str]:
@@ -83,7 +84,7 @@ async def gather(claim: Claim, planned: list[PlannedQuery], providers: dict, rea
             total += 1
             url_providers.setdefault(hit.url, set()).add(hit.provider)
 
-    urls = sorted(u for u in url_providers if not _excluded(domain_of(u)))
+    urls = sorted(u for u in url_providers if not _excluded(domain_of(u), claim.source_set))
     pages = await asyncio.gather(*(reader.read(u) for u in urls), return_exceptions=True)
 
     by_domain: dict[str, Evidence] = {}
