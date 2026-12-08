@@ -13,7 +13,7 @@ class ExaProvider:
         self.api_key = api_key
         self.client = client
 
-    async def search(self, query: str, limit: int = 10, domains: tuple[str, ...] = ()) -> list[SearchHit]:
+    async def search(self, query: str, limit: int = 25, domains: tuple[str, ...] = ()) -> list[SearchHit]:   # was 10 (2026-12-08)
         if not self.api_key:
             raise ProviderError("exa: no key configured")
         body = {"query": query, "numResults": limit}

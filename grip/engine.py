@@ -1,5 +1,6 @@
 """GRIP engine: request intake -> search and read -> meaning check -> rules engine -> result."""
 import asyncio
+from dataclasses import replace
 
 from grip.contracts import CheckerScore, Claim, ClaimResult, GroundRequest, GroundResponse, Quote
 from grip.meaning import PairResult, PairVerdict, Thresholds, check_pairs
@@ -16,8 +17,10 @@ class Engine:
 
     async def ground_claim(self, claim: Claim) -> ClaimResult:
         outcome = await gather(claim, plan(claim), self.providers, self.reader)
-        pairs = await check_pairs(claim.text, [ev.passage for ev in outcome.evidence],
-                                  self.checkers, self.thresholds)
+        outcome, pairs = await self._choose_passages(claim, outcome)
+        if pairs is None:
+            pairs = await check_pairs(claim.text, [ev.passage for ev in outcome.evidence],
+                                      self.checkers, self.thresholds)
         pairs = await self._confirm_denials(claim, [ev.passage for ev in outcome.evidence], pairs)
         judged = list(zip(outcome.evidence, pairs))
         d = decide(claim, outcome, judged)
@@ -27,6 +30,34 @@ class Engine:
             checker_scores=[CheckerScore(checker=s.checker, score=s.value, url=ev.url)
                             for ev, r in judged for s in r.scores],
         )
+
+    async def _choose_passages(self, claim: Claim, outcome):
+        """2026-12-08 (TechniRx run 9): a page may state the fact in a sentence other than the best word match.
+        When a page offers other candidate windows, all are scored in one batch and the page keeps the window
+        whose weaker checker score is highest."""
+        if not any(ev.alternates for ev in outcome.evidence):
+            return outcome, None
+        flat, owner = [], []
+        for k, ev in enumerate(outcome.evidence):
+            for q, p in ((ev.quote, ev.passage),) + tuple(ev.alternates):
+                flat.append((q, p))
+                owner.append(k)
+        try:
+            scored = await check_pairs(claim.text, [p for _, p in flat], self.checkers, self.thresholds)
+        except Exception:  # noqa: BLE001 -- keep the first window on any failure
+            return outcome, None
+        best: dict[int, tuple[float, int]] = {}
+        for i, r in enumerate(scored):
+            vals = [s.value for s in r.scores if s.value is not None]
+            key = min(vals) if len(vals) == len(r.scores) and vals else -1.0
+            if owner[i] not in best or key > best[owner[i]][0]:
+                best[owner[i]] = (key, i)
+        chosen, pairs = [], []
+        for k, ev in enumerate(outcome.evidence):
+            i = best[k][1]
+            chosen.append(replace(ev, quote=flat[i][0], passage=flat[i][1], alternates=()))
+            pairs.append(scored[i])
+        return replace(outcome, evidence=tuple(chosen)), pairs
 
     async def _confirm_denials(self, claim: Claim, passages: list[str], pairs: list) -> list:
         """2026-12-08 (TechniRx run 6): both checkers score SUPPORT; a low score only means "not supported".

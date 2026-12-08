@@ -14,7 +14,6 @@ STOPWORDS = {"the", "and", "for", "are", "was", "were", "with", "that", "this", 
              "had", "its", "into", "than", "then", "when", "who", "what", "which", "will", "can", "not",
              "but", "all", "any", "been", "being", "their", "there", "they", "them", "his", "her", "our"}
 _WORD = re.compile(r"[a-z0-9]+")
-MAX_EVIDENCE = 8
 
 
 @dataclass(frozen=True)
@@ -25,6 +24,7 @@ class Evidence:
     quote: str
     passage: str
     relevance: int = 0
+    alternates: tuple[tuple[str, str], ...] = ()   # other (quote, passage) candidates on the same page
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,55 @@ def best_quote(claim: Claim, page: str) -> tuple[str, str, int] | None:
     return sentences[best], passage, best_score
 
 
+# 2026-12-08 (TechniRx run 9): pages write symptoms in plain words ("excessive thirst", "frequent urination") where
+# claims use the medical term, so the sentence that states the fact was never chosen and scored near zero.
+_MEDICAL_PLAIN = {
+    "polydipsia": {"thirst", "thirsty"}, "polyuria": {"urination", "urinate", "urine"},
+    "nocturia": {"urination", "urinate", "urine", "night"}, "hypercalcemia": {"calcium"},
+    "hypercalcaemia": {"calcium"}, "hypocalcemia": {"calcium"}, "anaemia": {"anemia"}, "anemia": {"anaemia"},
+    "haemoglobin": {"hemoglobin"}, "hemoglobin": {"haemoglobin"}, "renal": {"kidney", "kidneys"},
+    "kidney": {"renal"}, "lytic": {"lesion", "lesions"}, "sign": {"symptom", "symptoms"},
+    "symptom": {"sign", "signs"}, "nephropathy": {"kidney"}, "dyspnea": {"breath"}, "pyrexia": {"fever"},
+}
+def _expand(words: set[str]) -> set[str]:
+    out = set(words)
+    for w in words:
+        out |= {_stem(x) for x in _MEDICAL_PLAIN.get(w, ())}
+    return out
+
+
+def page_candidates(claim: Claim, page: str) -> list[tuple[str, str, int]]:
+    """Every window on the page that could state the claim, for the checkers to judge: each sentence with the one
+    before and after it, kept when the window names the subject (or its plain-word form) and at least one other
+    term of the claim. No cap (Founder, 2026-12-08: thoroughness first, never a one-sentence-per-page limit)."""
+    st_ = lambda text: {_stem(w) for w in tokens(text)}
+    generic = {_stem(w) for w in _GENERIC_SUBJECT} if claim.source_set else set()
+    subject = st_(claim.subject) - generic
+    page_tokens = st_(page)
+    if subject and not all(w in page_tokens or _expand({w}) & page_tokens for w in subject):
+        return []
+    wanted = _expand(st_(claim.text) - generic)
+    subj_x = _expand(subject)
+    specific = wanted - subj_x
+    sentences = split_sentences(page)
+    out, seen = [], set()
+    for i in range(len(sentences)):
+        passage = " ".join(sentences[max(0, i - 1): i + 2])
+        if passage in seen:
+            continue
+        pw = st_(passage)
+        if subject and not pw & subj_x:
+            continue
+        if specific and not pw & specific:
+            continue
+        if not subject and len(pw & wanted) < 3:
+            continue
+        seen.add(passage)
+        out.append((sentences[i], passage, len(st_(sentences[i]) & wanted)))
+    out.sort(key=lambda t: -t[2])
+    return out
+
+
 def _best_quote_health(claim: Claim, page: str) -> tuple[str, str, int] | None:
     """Same quote rule as best_quote, with plural-insensitive matching and the patient words removed from the
     subject. If nothing of the subject remains, the sentence must share at least three of the claim's terms."""
@@ -132,14 +181,16 @@ async def gather(claim: Claim, planned: list[PlannedQuery], providers: dict, rea
     for url, page in zip(urls, pages):
         if isinstance(page, BaseException):
             continue
-        found = best_quote(claim, page)
         dom = domain_of(url)
-        if found and dom not in by_domain:
+        if dom in by_domain:
+            continue
+        cands = page_candidates(claim, page)
+        if cands:
             by_domain[dom] = Evidence(url=url, domain=dom, providers=tuple(sorted(url_providers[url])),
-                                      quote=found[0], passage=found[1], relevance=found[2])
+                                      quote=cands[0][0], passage=cands[0][1], relevance=cands[0][2],
+                                      alternates=tuple((q, p) for q, p, _ in cands[1:]))
 
-    strongest = sorted(by_domain.values(), key=lambda e: (-e.relevance, e.url))[:MAX_EVIDENCE]
-    evidence = tuple(sorted(strongest, key=lambda e: e.url))
+    evidence = tuple(sorted(by_domain.values(), key=lambda e: e.url))   # every page read, no cap
     tried = len({n for n, _, _d in jobs})
     return SearchOutcome(evidence=evidence, total_hits=total, failed_providers=tuple(sorted(failed)),
                          providers_tried=tried)

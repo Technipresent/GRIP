@@ -53,5 +53,16 @@ class DirectReader:
         r = await self.client.get(url, timeout=20, follow_redirects=True,
                                   headers={"User-Agent": "GRIP-Grounding/2.0"})
         r.raise_for_status()
+        if "pdf" in (r.headers.get("content-type") or "").lower() or r.content[:5] == b"%PDF-":
+            return pdf_to_text(r.content)
         text = r.text if r.charset_encoding else r.content.decode("utf-8", errors="replace")
         return html_to_text(text)
+
+
+def pdf_to_text(data: bytes) -> str:
+    """2026-12-08: guidelines and drug labels are often PDFs; read as HTML they gave no sentences."""
+    import io
+
+    from pypdf import PdfReader
+    reader = PdfReader(io.BytesIO(data))
+    return "\n".join((page.extract_text() or "") for page in reader.pages)
