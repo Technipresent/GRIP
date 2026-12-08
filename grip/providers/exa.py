@@ -13,11 +13,14 @@ class ExaProvider:
         self.api_key = api_key
         self.client = client
 
-    async def search(self, query: str, limit: int = 10) -> list[SearchHit]:
+    async def search(self, query: str, limit: int = 10, domains: tuple[str, ...] = ()) -> list[SearchHit]:
         if not self.api_key:
             raise ProviderError("exa: no key configured")
+        body = {"query": query, "numResults": limit}
+        if domains:
+            body["includeDomains"] = list(domains)     # Exa restricts by parameter, not by site: text
         try:
-            r = await self.client.post(URL, json={"query": query, "numResults": limit},
+            r = await self.client.post(URL, json=body,
                                        headers={"x-api-key": self.api_key}, timeout=15)
             r.raise_for_status()
             results = r.json().get("results", [])

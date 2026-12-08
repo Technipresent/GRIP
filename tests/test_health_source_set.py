@@ -54,7 +54,9 @@ def test_G3_not_admissible_hosts_are_never_evidence():
 def test_G4_queries_are_aimed_at_the_tier_hosts():
     q = plan(claim(source_set=SET))
     aimed = [p for p in q if p.purpose == "sources"]
-    assert aimed and all("site:" in p.text for p in aimed)
+    # Corrected 2026-12-08: Brave gets site: groups; Exa has no site: operator, so it gets includeDomains.
+    assert aimed and all(("site:" in p.text) if p.providers == ("brave",) else (p.domains and "site:" not in p.text)
+                         for p in aimed)
     assert {p for a in aimed for p in a.providers} == {"brave", "exa"}
     assert not [p for p in q if p.purpose in ("earlier", "alternatives")]
     assert [p for p in plan(claim()) if p.purpose == "earlier"]          # unchanged without a set

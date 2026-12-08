@@ -9,7 +9,7 @@ class FakeProvider:
         self.fail = fail
         self.calls = []
 
-    async def search(self, query, limit=10):
+    async def search(self, query, limit=10, domains=()):
         self.calls.append(query)
         if self.fail:
             raise ProviderError(f"{self.name} unavailable")

@@ -49,7 +49,19 @@ def tokens(text: str) -> set[str]:
     return {w for w in _WORD.findall(text.lower()) if len(w) >= 3 and w not in STOPWORDS}
 
 
+# Health care (source set present): the patient is never named on a medical page, and medical pages say
+# "patients" where a claim says "patient". These words never anchor a health claim's subject.
+_GENERIC_SUBJECT = {"patient", "patients", "person", "people", "man", "woman", "male", "female", "year", "years",
+                    "old", "age", "aged", "adult", "case", "presents", "presenting", "presentation"}
+
+
+def _stem(w: str) -> str:
+    return w[:-1] if len(w) > 4 and w.endswith("s") and not w.endswith("ss") else w
+
+
 def best_quote(claim: Claim, page: str) -> tuple[str, str, int] | None:
+    if claim.source_set:
+        return _best_quote_health(claim, page)
     subject = tokens(claim.subject)
     page_tokens = tokens(page)
     if not subject or not subject <= page_tokens:
@@ -71,12 +83,41 @@ def best_quote(claim: Claim, page: str) -> tuple[str, str, int] | None:
     return sentences[best], passage, best_score
 
 
+def _best_quote_health(claim: Claim, page: str) -> tuple[str, str, int] | None:
+    """Same quote rule as best_quote, with plural-insensitive matching and the patient words removed from the
+    subject. If nothing of the subject remains, the sentence must share at least three of the claim's terms."""
+    st_ = lambda text: {_stem(w) for w in tokens(text)}
+    subject = st_(claim.subject) - {_stem(w) for w in _GENERIC_SUBJECT}
+    page_tokens = st_(page)
+    if subject and not subject <= page_tokens:
+        return None
+    wanted = st_(claim.text) - {_stem(w) for w in _GENERIC_SUBJECT}
+    specific = wanted - subject
+    need = 2 if subject else 3
+    sentences = split_sentences(page)
+    best, best_score = None, need - 1
+    for i, s in enumerate(sentences):
+        sw = st_(s)
+        if subject and not sw & subject:
+            continue
+        if specific and not sw & specific:
+            continue
+        score = len(sw & wanted)
+        if score > best_score:
+            best, best_score = i, score
+    if best is None:
+        return None
+    passage = " ".join(sentences[max(0, best - 1): best + 2])
+    return sentences[best], passage, best_score
+
+
 async def gather(claim: Claim, planned: list[PlannedQuery], providers: dict, reader) -> SearchOutcome:
-    jobs = [(name, q.text) for q in planned for name in q.providers if name in providers]
-    results = await asyncio.gather(*(providers[n].search(t) for n, t in jobs), return_exceptions=True)
+    jobs = [(name, q.text, q.domains) for q in planned for name in q.providers if name in providers]
+    results = await asyncio.gather(*(providers[n].search(t, domains=d) if d else providers[n].search(t)
+                                     for n, t, d in jobs), return_exceptions=True)
 
     failed, url_providers, total = set(), {}, 0
-    for (name, _), res in zip(jobs, results):
+    for (name, _, _d), res in zip(jobs, results):
         if isinstance(res, BaseException):
             failed.add(name)
             continue
@@ -99,6 +140,6 @@ async def gather(claim: Claim, planned: list[PlannedQuery], providers: dict, rea
 
     strongest = sorted(by_domain.values(), key=lambda e: (-e.relevance, e.url))[:MAX_EVIDENCE]
     evidence = tuple(sorted(strongest, key=lambda e: e.url))
-    tried = len({n for n, _ in jobs})
+    tried = len({n for n, _, _d in jobs})
     return SearchOutcome(evidence=evidence, total_hits=total, failed_providers=tuple(sorted(failed)),
                          providers_tried=tried)
