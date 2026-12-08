@@ -49,20 +49,42 @@ def test_agreeing_support():
     assert d.quotes == (a, b)
 
 
+NO = "Aspirin does not reduce fever."
+
+
 def test_agreeing_contradiction():
-    e = ev("https://a.org/x")
+    a, b = ev("https://a.org/x", NO), ev("https://b.org/x", NO)
+    d = decide(CL, outcome([a, b]), [(a, pr(C)), (b, pr(C))])
+    assert (d.verdict, d.rule) == (Verdict.CONTRADICTED, "sources-agree-contradict")
+
+
+def test_single_owner_contradiction_is_disputed():
+    e = ev("https://a.org/x", NO)
     d = decide(CL, outcome([e]), [(e, pr(C))])
-    assert d.verdict is Verdict.CONTRADICTED
+    assert (d.verdict, d.rule) == (Verdict.DISPUTED, "single-owner-contradict")
+
+
+def test_low_score_without_denial_is_not_contradiction():
+    """TechniRx run 4: an off-topic or merely different passage scores low; that is not a contradiction."""
+    a, b = ev("https://a.org/x", "Aspirin is sold in many pharmacies."), ev("https://b.org/x", "Aspirin was first made in 1897.")
+    d = decide(CL, outcome([a, b]), [(a, pr(C)), (b, pr(C))])
+    assert (d.verdict, d.rule) == (Verdict.DISPUTED, "low-score-not-a-denial")
+
+
+def test_denial_about_other_subject_is_not_contradiction():
+    a, b = ev("https://a.org/x", "Ibuprofen does not reduce fever."), ev("https://b.org/x", "Paracetamol cannot cure fever.")
+    d = decide(CL, outcome([a, b]), [(a, pr(C)), (b, pr(C))])
+    assert d.verdict is Verdict.DISPUTED
 
 
 def test_too_close_is_disputed():
-    a, b = ev("https://a.org/x"), ev("https://b.org/x")
+    a, b = ev("https://a.org/x"), ev("https://b.org/x", NO)
     d = decide(CL, outcome([a, b]), [(a, pr(S)), (b, pr(C))])
     assert (d.verdict, d.rule) == (Verdict.DISPUTED, "too-close")
 
 
 def test_authority_outweighs():
-    gov, blog1 = ev("https://nih.gov/x"), ev("https://blog.com/x")
+    gov, blog1 = ev("https://nih.gov/x"), ev("https://blog.com/x", NO)
     d = decide(CL, outcome([gov, blog1]), [(gov, pr(S)), (blog1, pr(C))])
     assert (d.verdict, d.rule) == (Verdict.SUPPORTED, "weighed-majority")
 

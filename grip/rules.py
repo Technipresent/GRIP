@@ -218,6 +218,20 @@ def debunks(claim: Claim, quote: str) -> bool:
     return anchored(claim, quote) and bool(_DEBUNK.search(quote))
 
 
+# --- 2026-12-08 (TechniRx run 4): a low checker score is not a contradiction ---------------------------------
+# HHEM and MiniCheck score whether a passage SUPPORTS a claim. A low score means "this passage does not
+# support it" -- usually because the passage is about something else ("free light chains are present in
+# healthy individuals" against "free light chains are definitive for myeloma"). Run 4 called 4 true medical
+# claims Contradicted on such passages. A contradiction now needs a passage about the claim's subject that
+# itself denies something, and corroboration on the same terms as support.
+_NEGATION = re.compile(r"\b(not|no|never|cannot|can't|isn't|aren't|doesn't|don't|won't|neither|nor|"
+                       r"unable|fails? to|lacks?|without|rather than|instead of)\b", re.I)
+
+
+def contradiction_allowed(claim: Claim, quote: str) -> bool:
+    return anchored(claim, quote) and bool(_NEGATION.search(quote)) and not framed_as_report(quote)
+
+
 def _exact_votes(claim, claim_quantities, judged):
     votes = []
     for ev, res in judged:
@@ -264,7 +278,7 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
         for ev, r in judged:
             if debunks(claim, ev.quote):
                 votes.append((ev, PairVerdict.CONTRADICTS))
-            elif r.verdict is PairVerdict.CONTRADICTS:
+            elif r.verdict is PairVerdict.CONTRADICTS and contradiction_allowed(claim, ev.quote):
                 votes.append((ev, r.verdict))
             elif r.verdict is PairVerdict.SUPPORTS and support_allowed(claim, ev.quote):
                 votes.append((ev, r.verdict))
@@ -273,6 +287,8 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
                 rule = "checker-outage"
             elif any(r.verdict is PairVerdict.SUPPORTS for _, r in judged):
                 rule = "support-not-about-subject"
+            elif any(r.verdict is PairVerdict.CONTRADICTS for _, r in judged):
+                rule = "low-score-not-a-denial"
             else:
                 rule = "checkers-uncertain"
             return Decision(Verdict.DISPUTED, rule, (), 0.0)
@@ -295,6 +311,9 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
     else:
         return Decision(Verdict.DISPUTED, "too-close", tuple(support + against), 0.0)
 
+    if verdict is Verdict.CONTRADICTED and rule == names[1] and names[1] == "sources-agree-contradict":
+        if not corroborated(against, claim.source_set):
+            return Decision(Verdict.DISPUTED, "single-owner-contradict", tuple(against), 0.0)
     if verdict is Verdict.SUPPORTED:
         if not corroborated(support, claim.source_set):
             return Decision(Verdict.DISPUTED, "single-owner-support", tuple(support), 0.0)

@@ -66,3 +66,18 @@ def test_non_health_claims_unchanged():
     c = Claim(id="c", text="Aspirin thins blood", subject="Aspirin")
     main = [q for q in plan(c) if q.purpose == "claim"][0]
     assert main.text == "Aspirin thins blood" and main.domains == ()
+
+
+# ---- TechniRx run 4 (2026-12-08): true claims called Contradicted on passages that never denied them -----------
+def test_run4_unrelated_passages_never_contradict():
+    from grip.meaning import PairResult, PairVerdict
+    from grip.rules import decide
+    from grip.search import Evidence, SearchOutcome
+    from grip.contracts import Verdict
+    claim = _claim("Serum free light chains are used to diagnose multiple myeloma.", "serum free light chains")
+    quotes = [("https://www.myeloma.org/x", "These free light chains are present in both healthy individuals and in patients with myeloma."),
+              ("https://www.labcorp.com/x", "The International Myeloma Working Group recommends a screening panel including serum free light chains.")]
+    evs = [Evidence(url=u, domain=u.split("/")[2], providers=("brave",), quote=q, passage=q) for u, q in quotes]
+    out = SearchOutcome(evidence=tuple(evs), total_hits=2, providers_tried=1, failed_providers=())
+    d = decide(claim, out, [(e, PairResult(PairVerdict.CONTRADICTS, ())) for e in evs])
+    assert d.verdict is not Verdict.CONTRADICTED
