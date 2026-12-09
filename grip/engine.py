@@ -1,5 +1,7 @@
 """GRIP engine: request intake -> search and read -> meaning check -> rules engine -> result."""
 import asyncio
+import threading
+import time
 
 from grip.contracts import CheckerScore, Claim, ClaimResult, GroundRequest, GroundResponse, Quote
 from grip.meaning import Thresholds, check_pairs
@@ -13,8 +15,37 @@ class Engine:
         if len(checkers) < 2:
             raise ValueError("GRIP requires two independent checkers")
         self.providers, self.reader, self.checkers, self.thresholds = providers, reader, checkers, thresholds
+        self._lock = threading.Lock()
+        self._in_flight: dict = {}            # claim id -> start time (monotonic); never the claim text (H3)
+        self._completed = 0
+        self._failed = 0
+
+    def stats(self) -> dict:
+        """H2: the job queue as the operator sees it."""
+        with self._lock:
+            now = time.monotonic()
+            longest = max([now - t for t in self._in_flight.values()] or [0.0])
+            return {"in_flight": len(self._in_flight), "completed": self._completed, "failed": self._failed,
+                    "longest_in_flight_s": round(longest, 1) if self._in_flight else 0.0}
 
     async def ground_claim(self, claim: Claim) -> ClaimResult:
+        key = f"{claim.id}:{id(claim)}"
+        with self._lock:
+            self._in_flight[key] = time.monotonic()
+        try:
+            result = await self._ground_claim(claim)
+            with self._lock:
+                self._completed += 1
+            return result
+        except BaseException:
+            with self._lock:
+                self._failed += 1
+            raise
+        finally:
+            with self._lock:
+                self._in_flight.pop(key, None)
+
+    async def _ground_claim(self, claim: Claim) -> ClaimResult:
         outcome = await gather(claim, plan(claim), self.providers, self.reader)
         pairs = await check_pairs(claim.text, [ev.passage for ev in outcome.evidence],
                                   self.checkers, self.thresholds)
