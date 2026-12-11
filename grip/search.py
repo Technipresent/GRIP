@@ -33,6 +33,7 @@ class SearchOutcome:
     total_hits: int
     failed_providers: tuple[str, ...]
     providers_tried: int
+    lead_status: tuple[tuple[str, str], ...] = ()   # v2.3: (cited url, read | unreadable | no_matching_passage | excluded)
 
 
 def domain_of(url: str) -> str:
@@ -186,17 +187,34 @@ async def gather(claim: Claim, planned: list[PlannedQuery], providers: dict, rea
             total += 1
             url_providers.setdefault(hit.url, set()).add(hit.provider)
 
-    urls = sorted(u for u in url_providers if not _excluded(domain_of(u), claim.source_set))
+    # v2.3 (SYNC-COMPLETENESS-SPEC C3): cited pages are read first, as leads, and judged like any other page.
+    leads = [u for u in dict.fromkeys(getattr(claim, "leads", None) or []) if u.lower().startswith(("http://", "https://"))]
+    lead_status: dict[str, str] = {}
+    for u in leads:
+        if _excluded(domain_of(u), claim.source_set):
+            lead_status[u] = "excluded"
+        else:
+            url_providers.setdefault(u, set()).add("cited")
+            total += 1
+    lead_set = set(leads)
+    urls = sorted((u for u in url_providers if not _excluded(domain_of(u), claim.source_set)),
+                  key=lambda u: (u not in lead_set, u))
     pages = await asyncio.gather(*(reader.read(u) for u in urls), return_exceptions=True)
 
     by_domain: dict[str, Evidence] = {}
     for url, page in zip(urls, pages):
         if isinstance(page, BaseException):
+            if url in lead_set:
+                lead_status[url] = "unreadable"
             continue
         dom = domain_of(url)
         if dom in by_domain:
+            if url in lead_set:
+                lead_status[url] = "no_matching_passage" if not page_candidates(claim, page) else "read"
             continue
         cands = page_candidates(claim, page)
+        if url in lead_set:
+            lead_status[url] = "read" if cands else "no_matching_passage"
         if cands:
             by_domain[dom] = Evidence(url=url, domain=dom, providers=tuple(sorted(url_providers[url])),
                                       quote=cands[0][0], passage=cands[0][1], relevance=cands[0][2],
@@ -205,4 +223,4 @@ async def gather(claim: Claim, planned: list[PlannedQuery], providers: dict, rea
     evidence = tuple(sorted(by_domain.values(), key=lambda e: e.url))   # every page read, no cap
     tried = len({n for n, _, _d in jobs})
     return SearchOutcome(evidence=evidence, total_hits=total, failed_providers=tuple(sorted(failed)),
-                         providers_tried=tried)
+                         providers_tried=tried, lead_status=tuple((u, lead_status.get(u, "unreadable")) for u in leads))

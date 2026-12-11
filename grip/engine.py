@@ -4,7 +4,7 @@ import threading
 import time
 from dataclasses import replace
 
-from grip.contracts import CheckerScore, Claim, ClaimResult, GroundRequest, GroundResponse, Quote
+from grip.contracts import CheckerScore, Claim, ClaimResult, GroundRequest, GroundResponse, LeadResult, Quote, Verdict
 from grip.meaning import PairResult, PairVerdict, Thresholds, check_pairs
 from grip.planner import plan
 from grip.rules import decide
@@ -55,7 +55,12 @@ class Engine:
         pairs = await self._confirm_denials(claim, [ev.passage for ev in outcome.evidence], pairs)
         judged = list(zip(outcome.evidence, pairs))
         d = decide(claim, outcome, judged)
+        # v2.3 (SYNC-COMPLETENESS-SPEC C4): a cited page supports only when GRIP's own decision used it.
+        used = {e.url for e in d.quotes} if d.verdict is Verdict.SUPPORTED else set()
+        leads = [LeadResult(url=u, status=(("supports" if u in used else "does_not_support") if s == "read" else s))
+                 for u, s in outcome.lead_status]
         return ClaimResult(
+            leads=leads,
             id=claim.id, verdict=d.verdict, deciding_rule=d.rule, confidence=d.confidence,
             quotes=[Quote(text=e.quote, url=e.url, providers=list(e.providers)) for e in d.quotes],
             checker_scores=[CheckerScore(checker=s.checker, score=s.value, url=ev.url)

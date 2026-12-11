@@ -21,6 +21,9 @@ class Claim(BaseModel):
     context: str = Field(default="", max_length=8000)
     stakes: Literal["normal", "high"] = "normal"
     source_set: dict[str, list[str]] | None = None      # v2.1 additive: tier1, tier2, not_admissible, preprint hosts
+    # v2.3 additive (SYNC-COMPLETENESS-SPEC C3): pages the crew model cited for this claim. GRIP reads them first,
+    # as leads; a cited page is evidence only after GRIP reads it and its own checkers confirm the passage.
+    leads: list[str] = Field(default_factory=list, max_length=20)
 
 
 class GroundRequest(BaseModel):
@@ -48,6 +51,12 @@ class CheckerScore(BaseModel):
     url: str
 
 
+class LeadResult(BaseModel):
+    """v2.3 additive: what became of each cited page (SYNC-COMPLETENESS-SPEC C4)."""
+    url: str
+    status: Literal["supports", "does_not_support", "no_matching_passage", "unreadable", "excluded"]
+
+
 class ClaimResult(BaseModel):
     id: str
     verdict: Verdict
@@ -55,6 +64,7 @@ class ClaimResult(BaseModel):
     quotes: list[Quote]
     checker_scores: list[CheckerScore]
     confidence: float = Field(ge=0.0, le=1.0)
+    leads: list[LeadResult] = Field(default_factory=list)
 
 
 class GroundResponse(BaseModel):
