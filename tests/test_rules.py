@@ -288,3 +288,55 @@ def test_plain_copular_fact_still_supported():
     cl = Claim(id="j", text="Jupiter is the largest planet in the solar system.", subject="Jupiter")
     d = _two(cl, "Jupiter is the largest planet in the solar system.")
     assert d.verdict is Verdict.SUPPORTED
+
+
+# --- 2026-12-11 (TechniRx run 12): well-known medical facts refused as "support-not-about-subject" -------------
+from grip.meaning import Score
+from grip.rules import anchored, near_certain_support
+
+
+def prs(v, hhem, minicheck):
+    return PairResult(verdict=v, scores=(Score("hhem", hhem), Score("minicheck", minicheck)), errors=())
+
+
+def test_sentence_opener_is_not_a_name():
+    c = Claim(id="m4", text="Bone metastases can cause weight loss", subject="bone metastases")
+    assert anchored(c, "Patients with metastases to bone often report weight loss and fatigue.")
+
+
+def test_short_form_ignores_a_leading_modifier():
+    c = Claim(id="m10", text="Elevated erythrocyte sedimentation rate is a non-specific marker of inflammation",
+              subject="elevated erythrocyte sedimentation rate")
+    assert anchored(c, "The ESR is a non-specific marker of inflammation.")
+
+
+def test_near_certain_checkers_waive_word_order_for_a_paraphrase():
+    c = Claim(id="m19", text="Myeloma kidney is a form of renal impairment that can occur in multiple myeloma.",
+              subject="multiple myeloma")
+    q = "In multiple myeloma, cast nephropathy (myeloma kidney) is the commonest cause of renal failure."
+    a, b = ev("https://www.nih.gov/x", q), ev("https://aafp.org/x", q)
+    d = decide(c, outcome([a, b]), [(a, prs(S, 0.79, 0.985)), (b, prs(S, 0.80, 0.97))])
+    assert d.verdict is Verdict.SUPPORTED
+
+
+def test_weak_checkers_keep_the_word_order_check():
+    c = Claim(id="m19", text="Myeloma kidney is a form of renal impairment that can occur in multiple myeloma.",
+              subject="multiple myeloma")
+    q = "In multiple myeloma, cast nephropathy (myeloma kidney) is the commonest cause of renal failure."
+    a = ev("https://aafp.org/x", q)
+    assert not near_certain_support(c, a, prs(S, 0.60, 0.97))
+    assert not near_certain_support(c, a, prs(S, 0.80, 0.85))
+
+
+def test_near_certain_never_overrides_a_report_or_off_subject_quote():
+    c = Claim(id="x", text="Multiple myeloma can cause kidney failure", subject="multiple myeloma")
+    report = ev("https://a.org/x", "Some argued that multiple myeloma causes kidney failure.")
+    off = ev("https://b.org/x", "Diabetes is the commonest cause of kidney failure.")
+    assert not near_certain_support(c, report, prs(S, 0.95, 0.99))
+    assert not near_certain_support(c, off, prs(S, 0.95, 0.99))
+
+
+def test_a_real_name_opening_the_sentence_still_anchors():
+    c = Claim(id="e", text="Mount Everest is the highest mountain", subject="Mount Everest")
+    assert anchored(c, "Everest rises above every other peak.")
+    assert not anchored(c, "K2 is in the Karakoram.")

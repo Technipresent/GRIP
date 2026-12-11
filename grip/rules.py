@@ -126,6 +126,10 @@ def _name_phrases(text: str) -> list[tuple[str, ...]]:
     phrases, run = [], []
     for i, w in enumerate(words):
         is_name = w[0].isupper() and len(w) > 1 and w.lower() not in _STOP
+        # 2026-12-11 (TechniRx run 12): a word capitalised only because it opens the sentence ("Bone metastases ...",
+        # "Elevated erythrocyte ...") is not a name; the subject's own words decide anchoring instead.
+        if i == 0 and is_name and (len(words) == 1 or not words[1][0].isupper()) and not w.isupper():
+            is_name = False
         if is_name:
             run.append(w.lower())
         elif run:
@@ -142,9 +146,13 @@ def _short_forms(subject: str) -> set[str]:
     words = [w.lower() for w in _WORD.findall(subject or "") if w.lower() not in _STOP]
     if len(words) < 2:
         return set()
-    initials = "".join(w[0] for w in words)
     head = words[-1].rstrip("s")
-    return {initials, f"{words[0][0]}-{head}", f"{words[0][0]} {head}"}
+    out = {f"{words[0][0]}-{head}", f"{words[0][0]} {head}"}
+    # 2026-12-11 (TechniRx run 12): "elevated erythrocyte sedimentation rate" is written "ESR": a leading modifier is
+    # not part of the short form, so every tail of two or more words gives its initials too.
+    for i in range(len(words) - 1):
+        out.add("".join(w[0] for w in words[i:]))
+    return out
 
 
 def _has_short_form(claim: Claim, low: str) -> bool:
@@ -264,6 +272,21 @@ def contradiction_allowed(claim: Claim, quote: str) -> bool:
 NEAR_HIGH, NEAR_LOW = 0.9, 0.5
 
 
+NEAR_CERTAIN_LOW = 0.75
+
+
+def near_certain_support(claim: Claim, ev, r) -> bool:
+    """2026-12-11 (TechniRx run 12): medical sources paraphrase ("cast nephropathy, often called myeloma kidney, is the
+    commonest renal complication of myeloma"), so the X-is-Y word-order check refused a passage both checkers judged
+    near certain (MiniCheck 0.985). When both checkers agree strongly, the passage is about the subject and asserts
+    rather than reports, the word-order check is waived. Corroboration rules still apply afterwards."""
+    vals = [s.value for s in r.scores]
+    if r.errors or len(vals) < 2 or any(v is None for v in vals):
+        return False
+    return (max(vals) >= NEAR_HIGH and min(vals) >= NEAR_CERTAIN_LOW and anchored(claim, ev.quote)
+            and not framed_as_report(ev.quote))
+
+
 def _near_support(claim: Claim, judged, owners: set) -> list:
     out = []
     for ev, r in judged:
@@ -324,7 +347,7 @@ def decide(claim: Claim, outcome: SearchOutcome, judged: list[tuple[Evidence, Pa
                 votes.append((ev, PairVerdict.CONTRADICTS))
             elif r.verdict is PairVerdict.CONTRADICTS and contradiction_allowed(claim, ev.quote):
                 votes.append((ev, r.verdict))
-            elif r.verdict is PairVerdict.SUPPORTS and support_allowed(claim, ev.quote):
+            elif r.verdict is PairVerdict.SUPPORTS and (support_allowed(claim, ev.quote) or near_certain_support(claim, ev, r)):
                 votes.append((ev, r.verdict))
         if not votes:
             if any(r.errors for _, r in judged):
