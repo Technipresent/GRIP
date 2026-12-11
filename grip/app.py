@@ -4,6 +4,7 @@ import hmac
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException
@@ -31,6 +32,18 @@ def create_app(engine: Engine, api_key: str | None = None) -> FastAPI:
     @app.get("/health")
     async def health():
         return {"status": "ok", "contract_version": CONTRACT_VERSION}
+
+    started_at = datetime.now(timezone.utc).isoformat()
+
+    @app.get("/v1/status")
+    async def status(x_grip_key: str | None = Header(default=None)):
+        """SYNC Operations S4: health, build and job queue for the operator console. No key value or claim text."""
+        authorise(x_grip_key)
+        return {"status": "ok", "contract_version": CONTRACT_VERSION,
+                "build": os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")[:12] or "unknown", "started_at": started_at,
+                "providers": {name: bool(getattr(p, "api_key", True))
+                              for name, p in engine.providers.items()},
+                "checkers": [getattr(c, "name", "checker") for c in engine.checkers], "queue": engine.stats()}
 
     @app.post("/v1/ground", response_model=GroundResponse)
     async def ground(request: GroundRequest, x_grip_key: str | None = Header(default=None)):
